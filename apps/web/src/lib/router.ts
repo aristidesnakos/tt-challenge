@@ -8,6 +8,7 @@ export type Route =
   | { name: 'dashboard' }
   | { name: 'documents' }
   | { name: 'chat' }
+  | { name: 'profiler' }
   | { name: 'profiles' }
   | { name: 'profile'; id: string };
 
@@ -19,6 +20,8 @@ export function parseHash(hash: string): Route {
       return { name: 'documents' };
     case 'chat':
       return { name: 'chat' };
+    case 'profiler':
+      return { name: 'profiler' };
     case 'profiles':
       return id ? { name: 'profile', id: decodeURIComponent(id) } : { name: 'profiles' };
     default:

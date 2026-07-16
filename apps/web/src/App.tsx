@@ -4,6 +4,7 @@ import { ScopeSwitcher } from './components/ScopeSwitcher.tsx';
 import { Dashboard } from './views/Dashboard.tsx';
 import { Documents } from './views/Documents.tsx';
 import { Chat } from './views/Chat.tsx';
+import { Profiler } from './views/Profiler.tsx';
 import { Profiles } from './views/Profiles.tsx';
 import { ProfileView } from './views/Profile.tsx';
 
@@ -11,6 +12,7 @@ const NAV = [
   { to: '/', label: 'Dashboard', match: 'dashboard' },
   { to: '/documents', label: 'Documents', match: 'documents' },
   { to: '/chat', label: 'Ask', match: 'chat' },
+  { to: '/profiler', label: 'Profiler', match: 'profiler' },
   { to: '/profiles', label: 'Profiles', match: 'profiles' },
 ] as const;
 
@@ -93,6 +95,7 @@ export function App() {
             {route.name === 'dashboard' && <Dashboard />}
             {route.name === 'documents' && <Documents />}
             {route.name === 'chat' && <Chat />}
+            {route.name === 'profiler' && <Profiler />}
             {route.name === 'profiles' && <Profiles />}
             {route.name === 'profile' && <ProfileView id={route.id} />}
           </>
