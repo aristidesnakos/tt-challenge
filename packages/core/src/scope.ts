@@ -4,7 +4,7 @@ import { one, query } from './db.ts';
  * Isolation is a data-layer concern (STACK.md), and the product has two surfaces:
  *
  *   The Second Brain  (fund scope)   -> the fund + every portco under it.
- *       Dana asks "what are the scores of the CEOs we're managing?" and needs
+ *       Hema asks "what are the scores of the CEOs we're managing?" and needs
  *       to see across the portfolio. Cross-portco is the point, not a mode.
  *
  *   The Portco Workspace (portco scope) -> exactly one company.

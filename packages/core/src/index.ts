@@ -7,3 +7,4 @@ export * from './embeddings.ts';
 export * from './chunk.ts';
 export * from './retrieval.ts';
 export * from './anthropic.ts';
+export * from './quote-audit.ts';

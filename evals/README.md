@@ -1,7 +1,7 @@
 # evals — the golden set
 
 A small, hand-grounded regression guard on the properties that make a talent score
-**defensible**. Every case is Dana's question, asked through the product's own HTTP
+**defensible**. Every case is Hema's question, asked through the product's own HTTP
 API, with an expected source passage traced back to a line in `data/`.
 
 ```bash
@@ -54,7 +54,7 @@ Plus the one that isn't a quality bug at all:
    the harness checks it on *every* case (refusals included) and reports it as
    `BREACH`, separately from the pass count.
 
-This is also the **scale insurance**. At three portcos Dana can eyeball a profile. At
+This is also the **scale insurance**. At three portcos Hema can eyeball a profile. At
 thirty she cannot, and a golden set is the only thing standing between a prompt tweak
 and a silently wrong board slide.
 
@@ -134,3 +134,20 @@ in substrings ("Iglesias", not "Tomás"). If a question has two defensible answe
 narrow the question rather than loosening the assertion — `furthest-below-target` names
 the recurring-revenue motion precisely so PC2's W. Tran (2.8 vs 4.2) isn't a competing
 correct answer. And when a case fails: **fix the system, not the expectation.**
+
+## Known flakiness — read before diagnosing a failure
+
+Two cases assert on nondeterministic behaviour and have been observed flipping in
+*opposite directions* across two runs of identical code — which a deterministic
+regression cannot do:
+
+- `refuse-ipo-timeline` — the model refuses correctly in prose; the harness sometimes
+  scores that phrasing as a non-refusal.
+- `stale-predecessor-vp-delivery` — a retrieval-ranking miss: the answer cites eight
+  real Vantage documents but sometimes not the leadership re-assessment the case pins on.
+
+So treat the pass count as a **moving baseline**: re-run twice before diagnosing any
+failure as a regression. Both cases stay in the set on purpose — the ranking miss is
+real product signal about retrieval quality (SPEC parks "retrieval quality beyond the
+basics" at *could*), and deleting a flaky case the hour before submission is how a
+known limitation becomes a hidden one.

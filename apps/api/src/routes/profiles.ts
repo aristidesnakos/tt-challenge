@@ -4,14 +4,19 @@ import { HTTPException } from 'hono/http-exception';
 import {
   anthropic,
   anthropicModel,
+  auditQuote,
   enqueueIngest,
+  extractAttributedQuotes,
   hasAnthropicKey,
+  isFinding,
   one,
   orgsNamingPerson,
   putObject,
   query,
   searchChunksForPerson,
+  VERDICT_LABEL,
   type Passage,
+  type QuoteAudit,
 } from '@brain/core';
 import { renderPassages } from '../lib/grounding.ts';
 import { requireScope, scopeFrom } from '../lib/scope.ts';
@@ -373,6 +378,9 @@ profiles.post('/profiles/generate', async (c) => {
   const cited = [...citedNs].sort((a, b) => a - b).map((n) => ({ n, p: passages[n - 1] }));
   const asOf = latestDate(cited.map((x) => x.p.source_date)) ?? sane(draft.as_of);
 
+  // Audit the testimony this profile is about to stand on.
+  const quoteFindings = await auditCitedPassages(cited, orgIds);
+
   const personId = await upsertPerson(orgId, personName, personRole);
 
   const bodyMd = renderMemo({
@@ -386,6 +394,7 @@ profiles.post('/profiles/generate', async (c) => {
     contradictions,
     cited,
     passages,
+    quoteFindings,
   });
 
   const profileRow = await one<{ id: string }>(
@@ -459,7 +468,15 @@ profiles.post('/profiles/generate', async (c) => {
   await query('update profiles set document_id = $1 where id = $2', [docRow!.id, profileId]);
   await enqueueIngest({ documentId: docRow!.id });
 
-  return c.json({ id: profileId, document_id: docRow!.id, dropped_uncited: dropped.length }, 201);
+  return c.json(
+    {
+      id: profileId,
+      document_id: docRow!.id,
+      dropped_uncited: dropped.length,
+      quote_findings: quoteFindings,
+    },
+    201,
+  );
 });
 
 // ---------------------------------------------------------------------------
@@ -468,6 +485,49 @@ profiles.post('/profiles/generate', async (c) => {
 
 function refuse(c: any, reason: string) {
   return c.json({ refused: true, reason }, 409);
+}
+
+export type QuoteFinding = QuoteAudit & { citation_n: number };
+
+/**
+ * Check the quoted testimony inside the passages this profile actually cites.
+ *
+ * The rest of the pipeline guarantees a claim traces to a real passage. It does
+ * NOT guarantee the passage is honest about where ITS quotes came from — and in
+ * this corpus one is not: PC2's leadership assessment credits the Board Chair
+ * with a sentence the board update records as unattributed prose about a
+ * different executive. Retrieval finds that passage, the citation resolves, the
+ * quote renders, and a partner reads manufactured testimony with a working link
+ * under it. Citation integrity and quote integrity are different properties;
+ * this is the second one.
+ *
+ * Only provable findings are returned. `unsupported` is excluded on purpose:
+ * exact matching cannot tell a fabricated quote from one an assessor condensed,
+ * and "we could not find these words" is not evidence of invention. We report
+ * what we can prove.
+ */
+async function auditCitedPassages(
+  cited: { n: number; p: Passage }[],
+  orgIds: string[],
+): Promise<QuoteFinding[]> {
+  const out: QuoteFinding[] = [];
+  const seen = new Set<string>();
+
+  for (const { n, p } of cited) {
+    for (const q of extractAttributedQuotes(p.content)) {
+      const key = `${q.quote}|${q.attribution}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const audit = await auditQuote(q, orgIds, p.document_id);
+        if (isFinding(audit.verdict)) out.push({ ...audit, citation_n: n });
+      } catch {
+        // An audit that fails must never take the profile down with it. A
+        // missing flag is a smaller harm than a partner getting no document.
+      }
+    }
+  }
+  return out;
 }
 
 function mentions(p: Passage, name: string): boolean {
@@ -542,6 +602,7 @@ function renderMemo(a: {
   contradictions: Contradiction[];
   cited: { n: number; p: Passage }[];
   passages: Passage[];
+  quoteFindings: QuoteFinding[];
 }): string {
   const src = (n: number) => {
     const p = a.passages[n - 1];
@@ -569,6 +630,41 @@ function renderMemo(a: {
     out.push('## Summary');
     out.push('');
     out.push(a.draft.summary.trim());
+    out.push('');
+  }
+
+  // Before anything else. A reader who has already absorbed a quote cannot
+  // un-absorb it, so a challenge to the evidence outranks the evidence.
+  if (a.quoteFindings.length) {
+    out.push('## ⚠ Quoted testimony that does not check out');
+    out.push('');
+    out.push(
+      '*Machine-checked against the cited source document, not asked of the model. Each quote below',
+    );
+    out.push('is used as evidence in a source this profile relies on — and its attribution fails.*');
+    out.push('');
+    for (const f of a.quoteFindings) {
+      out.push(`**"${f.quote.trim()}"**`);
+      out.push('');
+      out.push(`- **Verdict:** ${VERDICT_LABEL[f.verdict]}`);
+      out.push(`- **Presented as:** ${f.claimed_attribution}${f.source_hint ? ` (${f.source_hint})` : ''}`);
+      out.push(
+        `- **The source actually says:** ${
+          f.attribution_at_source
+            ? `attributed to *${f.attribution_at_source}*`
+            : 'nobody — the sentence is unattributed narrative prose'
+        }${f.found_in_title ? `, in *${f.found_in_title}*${f.found_in_section_ref ? ` § ${f.found_in_section_ref}` : ''}` : ''}`,
+      );
+      if (f.context_at_source) {
+        out.push(`- **In context at the source:** "…${f.context_at_source.replace(/^…|…$/g, '')}…"`);
+      }
+      out.push(`- **Reached this profile via** citation [${f.citation_n}]`);
+      out.push('');
+    }
+    out.push(
+      '> This is not a claim that the underlying fact is wrong. It is a claim that **the words were put in',
+    );
+    out.push("> somebody's mouth** — and a quote is only worth what its attribution is worth.");
     out.push('');
   }
 

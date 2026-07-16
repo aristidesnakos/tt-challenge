@@ -25,7 +25,7 @@ open http://localhost:5173
 - **Ingestion is asynchronous by design**, so `npm run seed` returns *before* the corpus is searchable. Watch it land on the Documents view, or:
   `docker exec second-brain-db-1 psql -U brain -d secondbrain -c "select status, count(*) from documents group by 1;"`
   Expect **30 `ready`** (29 markdown + one converted `.docx`). Two `failed` rows are deliberate — see below.
-- **The two `failed` documents are intentional**, injected to prove the pipeline contains failure rather than dying of it. A bad document fails *itself*, visibly, with a readable reason; the worker survives and the next document ingests clean.
+- **The two `failed` documents are intentional**, seeded by `npm run seed` itself (one points at an object that was never written, one is empty) to prove the pipeline contains failure rather than dying of it. A bad document fails *itself*, visibly, with a readable reason; the worker survives and the next document ingests clean.
 - **Postgres credentials are `brain` / `brain`, database `secondbrain`** (not `postgres` — `make psql` gets it right).
 - **The Anthropic key is only needed for chat and generate.** Ingestion, embedding, and retrieval run entirely locally (MiniLM, 384-dim), so the pipeline works keyless; the API degrades to a 503 with a reason rather than crashing.
 
@@ -41,7 +41,9 @@ Takes ~50s (no streaming — a documented cut). Then open it from the Profiles v
 
 ## The use case I chose
 
-The brain generates a **single executive profile** — one portco leader (e.g. the CFO or CTO of PC1 Vantage) assembled from the 360, leadership assessment, interview panel, and target scorecard — rendered as a **living "LLM-wiki" entity note** (one note per person). A **talent review is a rollup view** over those notes. The reader is **Dana Whitfield**, the fund's talent partner, who carries the output into board and IC rooms for decisions like flight risk, key-person exposure, and performance-vs-target — so every score must be defensible and interrogable (see `context-brain/05-talent-review.md`).
+The brain generates a **single executive profile** — one portco leader (e.g. the CFO or CTO of PC1 Vantage) assembled from the 360, leadership assessment, interview panel, and target scorecard — rendered as a **living "LLM-wiki" entity note** (one note per person). A **talent review is a rollup view** over those notes. The reader is **Hema Varadarajan**, the fund's Operating Partner for Human Capital & Talent, who carries the output into board and IC rooms for decisions like flight risk, key-person exposure, and performance-vs-target — so every score must be defensible and interrogable (see `context-brain/05-talent-review.md`).
+
+> **Reader renamed mid-build (2026-07-16).** I originally designed for "Dana Whitfield, Operating Partner for Talent" — the persona `context-brain/02-personas.md` gave me. I reported to Sacha that no such person exists in `data/`; the corpus has **Hema Varadarajan** owning talent and **Dana Deline** chairing the IC. Sacha confirmed the drift and corrected `context-brain/`, adding: *"context-brain/ is just background reading… The app never uses it. Build from data/, that is the real source."* The reader is unchanged in every respect that mattered to the design — same job, same room, same bar. Only the name was wrong, and it was wrong in the orientation layer, not the corpus. Renamed here and in the code comments, because a shipped product addressed to a person who does not exist is a tell that the corpus was never read. Kept sharp: bare "Dana" in my comments now resolves to Dana **Deline**, the IC chair — a *different* reader — so those were repointed too.
 
 ## Decisions & trade-offs
 
@@ -52,7 +54,7 @@ The brain generates a **single executive profile** — one portco leader (e.g. t
 - **In your own words (typed by you, not your agent):**
 
 ### Decision: Target reader
-- **The call:** Design for Dana Whitfield (fund talent partner); the bar is a clear, defensible answer she can take into a boardroom in minutes.
+- **The call:** Design for the fund's talent partner — named Dana Whitfield at the time, corrected to **Hema Varadarajan** once the corpus was checked (see the note above); the bar is a clear, defensible answer they can take into a boardroom in minutes.
 - **Said at the time:** "our target user is Dana Whitfield -- we make a toold that she could also use and get clear answers in minutes"
 - **What I gave up:** Optimizing for the daily power-user (Sam) or the portco HR leader (Marcus) as the primary reader.
 - **In your own words (typed by you, not your agent):**
@@ -108,11 +110,24 @@ The brain generates a **single executive profile** — one portco leader (e.g. t
 - **What I gave up:** A single precedence rule applied uniformly to all disagreement — rejected because it either resolves judgment calls the fund needs to see, or refuses to answer questions that have a real answer.
 - **In your own words (typed by you, not your agent):**
 
+### Decision: Quote provenance is checked in code, not asked of the model
+- **The call:** Build the quote-attribution check and cut the rest of the round-2 feedback. When a document quotes a sentence and names a speaker, the brain verifies that sentence against an **independent** source and reports when the attribution fails. Findings ship on the generated profile (above the evidence) and on the dashboard (before anyone generates anything).
+- **How the call was made:** Presented the three outstanding items from Sacha's answers with tiers and sizing; the choice was **"quote-check only"**, over doing all three, on the reasoning that it is the one Sacha named as *"the whole point"* and the one that can be *enforced* rather than requested. The precedence/stale-vs-disagreement work is logged above as a decision but is **not implemented** — see What I cut.
+- **Tier check:** Pillar 3 **should** (*"flags or alerts"* among the artifacts that make a document trustworthy). Not a must. Verified the four musts still run before and after: 30 seeded documents `ready`, 2 deliberately `failed`, generate → save → dashboard intact.
+- **Why this one is different from a prompt rule:** `SYSTEM` in `profiles.ts` already asks the model to copy quotes verbatim. That is a request. `packages/core/src/quote-audit.ts` extracts each `"…" — Speaker` pair, finds the sentence in other documents, and reads what the source actually attributes it to. The verdict is computed, so it holds whether or not the model cooperates. **`CLAUDE.md` asks us to distinguish what is enforced from what is merely asked — this is the line, and this decision moves one claim across it.**
+- **The corpus case it catches (verified end to end):** `PC2/inbox/markdown/leadership-assessment-2026.md:63` builds Priya Nair's eased-flight-risk case on *"He executed the CFO search well and has stabilized the senior team." — Board Chair, board update p.1*. In `PC2/inbox/q2-2026-board-update.md:27` that sentence is **unattributed narrative prose about the CEO** ("he"), sitting immediately after a *real* Board Chair quote — which is where the attribution was borrowed from. Every surface check passes: the source exists, p.1 exists, a Board Chair quote is on p.1. Only reading the source catches it. The generated Priya Nair profile now leads with it.
+- **What it deliberately does NOT claim:** a quote it cannot locate is reported `unsupported` and is **not** a finding. Exact matching cannot separate a fabricated quote from one an assessor legitimately condensed, so an accusation there would be a guess wearing a verdict's clothes. This costs a real catch — `leadership-assessment-2026.md:52`'s *"We opened four clinics… two of them are underwater"* appears nowhere in `data/` and is very likely invented — and I would rather miss it than manufacture a charge. Same reason `self_sourced` exists: a document quoting itself has no external source, and flagging it would be crying wolf.
+- **Known limits (not fixed, in the timebox):** (1) an **echo launders a forgery** — if a second document repeats the forged quote *because* it copied it, the audit finds it attributed there and returns `verified`; independence is enforced only as "not the citing document". (2) **Subject mismatch is not checked in code** — that the sentence is about the CEO while being used as evidence for Priya is left to the model to notice; only the *attribution* is machine-verified. (3) The sweep is scoped to `leadership-assessment` documents.
+- **Bugs this found in itself (why "built" ≠ "works"):** the first version passed a live test by **verifying the forgery against the forgery** — searching the citing document found the quote, quoted and attributed, and returned `verified`. Three more only surfaced against real data: Postgres `strpos` counts characters while JS counts UTF-16 units, so the 🟢/🟡 status markers in these decks silently shifted every read offset; markdown gutters (`> `) and `*emphasis*` survive into stored text and broke matching; and matching per-chunk called honest quotes manufactured because chunks cut mid-quotation. Each one produced a **confident, wrong verdict** — the exact failure `05-talent-review.md` says is worse than no answer.
+- **What I gave up:** the precedence rule and the stale-vs-disagreement split (both logged above, both unbuilt). Both are Should-tier; doing all three risked ending with musts unverified, which `claimed-but-broken costs more than cut-and-said-so` says is the losing trade.
+- **In your own words (typed by you, not your agent):**
+
 ## What I cut
 
 - **PowerPoint (.pptx) ingestion** — decks have markdown twins; not worth the parsing time.
 - **Office binaries generally** — markdown twins are canonical; one docx is converted only to demonstrate the capability.
 - **Streaming responses**, **reprocessing / dead-letter queue**, **auth/access enforcement** — all `could`-tier; provenance and visible failure (the `must`s) are kept.
+- **The source-precedence rule and the stale-vs-disagreement split** — decided and argued above, **not built**. The brain therefore still renders a *stale fact* (PC2's CFO seat) the same way it renders a *genuine disagreement* (Priya's flight risk): both as unreconciled contradictions. That is known-wrong behaviour, cut with eyes open in favour of shipping the quote check, which was the one Sacha called *"the whole point"*. Named here rather than left to be discovered.
 
 ## If I had another day
 

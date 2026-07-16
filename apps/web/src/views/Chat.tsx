@@ -17,7 +17,7 @@ interface Turn {
   pending?: boolean;
 }
 
-/** Dana's actual boardroom questions — the ones the corpus should answer, and
+/** Hema's actual boardroom questions — the ones the corpus should answer, and
  *  one it should refuse. Offering them is the fastest way to show both. */
 const SUGGESTIONS = [
   'Which executives are flagged as flight risks, and what is the evidence?',
@@ -139,7 +139,7 @@ export function Chat() {
                 </div>
               )}
 
-              {turn.error && (
+              {turn.error != null && (
                 <div className="turn__a">
                   <ErrorState error={turn.error} />
                 </div>

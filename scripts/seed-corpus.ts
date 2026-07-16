@@ -24,7 +24,7 @@
  *  * Exactly ONE .docx is converted (PC2's value-creation-plan-v3) to prove the
  *    capability is real, and its markdown twin is skipped so the same content
  *    cannot be ingested twice. Double-ingest is not a cosmetic bug: it puts two
- *    citations behind one fact, which reads as corroboration to Dana when it is
+ *    citations behind one fact, which reads as corroboration to Hema when it is
  *    actually one source counted twice. That is the brain lying quietly, so the
  *    guard against it is belt-and-braces (see isDuplicateContent below).
  */
@@ -48,6 +48,29 @@ const DOCX_TO_CONVERT = 'portcos/PC2/inbox/office/value-creation-plan-v3.docx';
 const DOCX_TWIN_TO_SKIP = 'portcos/PC2/inbox/markdown/value-creation-plan-v3.md';
 
 const SKIPPED_BINARY_EXTS = new Set(['.pptx', '.xlsx']);
+
+/**
+ * Two documents are seeded to FAIL, on purpose. Pillar 1's must is "a bad file
+ * fails *that document*, visibly — not the pipeline", and a claim like that has
+ * to be demonstrable on a stranger's machine, not narrated. One doc points at
+ * an object that was never written (fails at fetch); one is whitespace-only
+ * (fails at "nothing to index"). DECISIONS.md tells whoever runs this to
+ * expect exactly these two `failed` rows with readable reasons.
+ */
+const DELIBERATE_FAILURES = [
+  {
+    title: 'Corrupted upload (demo)',
+    sourcePath: 'demo-failures/missing-object.md',
+    objectKey: 'uploads/missing-object-demo.md',
+    body: null as string | null, // nothing at that key — the worker fails on fetch
+  },
+  {
+    title: 'Empty upload (demo)',
+    sourcePath: 'demo-failures/empty.md',
+    objectKey: 'uploads/empty-demo.md',
+    body: '   \n\n  \n', // whitespace-only — fails at the empty-content guard
+  },
+];
 
 type Decision =
   | { action: 'ingest'; kind: 'markdown' | 'docx' }
@@ -116,7 +139,11 @@ function unescapeMarkdown(md: string): string {
 
 async function loadContent(abs: string, kind: 'markdown' | 'docx'): Promise<string> {
   if (kind === 'markdown') return readFile(abs, 'utf8');
-  const { value } = await mammoth.convertToMarkdown({ path: abs });
+  // mammoth implements convertToMarkdown at runtime, but its bundled typings
+  // stop at convertToHtml — hence the cast, not a different API.
+  const { value } = await (mammoth as unknown as {
+    convertToMarkdown: (input: { path: string }) => Promise<{ value: string }>;
+  }).convertToMarkdown({ path: abs });
   return unescapeMarkdown(value).trim() + '\n';
 }
 
@@ -195,7 +222,7 @@ async function ingest(rel: string, abs: string, kind: 'markdown' | 'docx'): Prom
   }
 
   // Object first: a document row must never point at bytes that aren't there.
-  // (The one row that deliberately does is seed-bad-doc.ts — that's the point.)
+  // (The one row that deliberately does is DELIBERATE_FAILURES — that's the point.)
   await putObject(objectKey, raw);
 
   if (existing) {
@@ -247,7 +274,7 @@ function toIsoDate(value: unknown): string | null {
  * They record a span instead: `date_range: 2023-08 to 2025-04`. That's honest
  * (they ARE consolidated over a hiring window), but it left them with a null
  * source_date, and the interview panel is one of the four sources behind an exec
- * profile. An undated source can't be aged, so Dana can't tell whether a panel
+ * profile. An undated source can't be aged, so Hema can't tell whether a panel
  * score is from last quarter or three years ago — exactly the judgement the
  * profile exists to support.
  *
@@ -269,6 +296,35 @@ function endOfDateRange(value: unknown): string | null {
 function deriveDocType(rel: string, kind: 'markdown' | 'docx'): string | null {
   if (kind !== 'docx') return null;
   return path.basename(rel, '.docx').replace(/-v\d+(\.\d+)*$/i, '');
+}
+
+/**
+ * Insert the DELIBERATE_FAILURES rows and enqueue them. Idempotent the same way
+ * the corpus is — keyed on (org, source_path). A doc that already exists is left
+ * alone: it has already failed once, visibly, and re-queueing it every seed run
+ * would turn a demonstration into noise.
+ */
+async function seedDeliberateFailures(): Promise<number> {
+  let enqueued = 0;
+  for (const f of DELIBERATE_FAILURES) {
+    const existing = await one<{ id: string }>(
+      `select id from documents where org_id = 'portco:PC1' and source_path = $1`,
+      [f.sourcePath],
+    );
+    if (existing) continue;
+
+    if (f.body !== null) await putObject(f.objectKey, f.body);
+    const row = await one<{ id: string }>(
+      `insert into documents
+         (org_id, doc_type, title, source_path, object_key, content_sha, origin, status)
+       values ('portco:PC1', 'upload', $1, $2, $3, $4, 'upload', 'queued')
+       returning id`,
+      [f.title, f.sourcePath, f.objectKey, sha256(f.body ?? f.objectKey)],
+    );
+    await enqueueIngest({ documentId: row!.id });
+    enqueued++;
+  }
+  return enqueued;
 }
 
 async function main() {
@@ -353,7 +409,12 @@ async function main() {
     console.log(`    content-sha duplicate guard also caught: ${duplicates.join(', ')}`);
   }
 
-  console.log(`\n  ${queued} document(s) enqueued for ingestion. The worker chunks and embeds.`);
+  const failures = await seedDeliberateFailures();
+  console.log(`\n  Deliberate failures: ${DELIBERATE_FAILURES.length} documents are seeded to FAIL (${failures} newly enqueued).`);
+  console.log("    Expect them to land as status='failed' with a readable reason — a bad file");
+  console.log('    fails itself, visibly; the pipeline survives and the next document ingests clean.');
+
+  console.log(`\n  ${queued + failures} document(s) enqueued for ingestion. The worker chunks and embeds.`);
   console.log('  Watch status: make psql → select status, count(*) from documents group by 1;\n');
 
   if (vcp.length !== 1) process.exitCode = 1;

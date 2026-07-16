@@ -156,9 +156,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const message =
-      (body && typeof body === 'object' && 'error' in body && String((body as any).error)) ||
-      (body && typeof body === 'object' && 'reason' in body && String((body as any).reason)) ||
-      `Request failed (${res.status})`;
+      body && typeof body === 'object' && 'error' in body
+        ? String((body as any).error)
+        : body && typeof body === 'object' && 'reason' in body
+          ? String((body as any).reason)
+          : `Request failed (${res.status})`;
     throw new ApiError(message, res.status, body);
   }
   return body as T;

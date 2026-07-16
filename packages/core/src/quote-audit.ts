@@ -45,6 +45,12 @@ export type QuoteVerdict =
   | 'manufactured_attribution'
   /** Found at source in quotation marks, but the speaker there is someone else. */
   | 'attribution_mismatch'
+  /**
+   * The document cites ITSELF ("this report", "§Bench") — the assessor speaking
+   * in their own document. There is no external source to check, so there is no
+   * finding to make. Not a pass and not a fail: out of the audit's jurisdiction.
+   */
+  | 'self_sourced'
   /** The sentence is nowhere in scope. Either uningested, or it was never written. */
   | 'unsupported';
 
@@ -79,14 +85,47 @@ export type QuoteAudit = {
  * differences that don't matter here.
  */
 export function normalizeQuote(s: string): string {
-  return s
-    .replace(/[‘’ʼ]/g, "'")
-    .replace(/[“”]/g, '"')
-    .replace(/[–—]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .toLowerCase();
+  let out = '';
+  for (const ch of s) {
+    const i = FANCY.indexOf(ch);
+    out += i === -1 ? ch : PLAIN[i];
+  }
+  return out.replace(/[*>]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
 }
+
+/**
+ * The two halves of one rule.
+ *
+ * `normalizeQuote` runs in JS on the needle; `SQL_NORMALIZED` runs in Postgres
+ * on the haystack. They MUST agree character for character, and the only way to
+ * keep that true is to derive both from the same table — which is why FANCY and
+ * PLAIN exist rather than a regex on each side.
+ *
+ * This is not hypothetical tidiness. The first version normalised curly
+ * apostrophes in JS only, so the needle carried `bank's` while the column still
+ * held `bank’s`. Every quote containing an apostrophe silently failed to match
+ * and came back `unsupported` — which reads as "this source was never ingested"
+ * when the truth was "our search is broken". The audit was clearing forged
+ * quotes by failing to find honest ones.
+ */
+const FANCY = '‘’ʼ‚‛“”„–— ';
+const PLAIN = "'''''\"\"\"-- ";
+
+/**
+ * Markdown furniture (`*` emphasis, `>` blockquote gutters) is dropped on BOTH
+ * sides, because extraction reads markdown-stripped text while `chunks.content`
+ * is stored raw.
+ *
+ * Both were live false alarms. A needle reading `the mix that's off` hunted a
+ * haystack holding `the *mix* that's off`; worse, this corpus quotes inside
+ * blockquotes, so a wrapped line stores as `…never delivered and > walked the
+ * lender…` — the gutter lands mid-sentence once newlines collapse. Each miss
+ * surfaced as `unsupported`: a false alarm manufactured entirely by our own
+ * rendering, against a quote that was honest. Emphasis is not evidence, and
+ * neither is a gutter.
+ */
+const SQL_NORMALIZED = (col: string) =>
+  `lower(regexp_replace(translate(translate(${col}, $$${FANCY}$$, $$${PLAIN}$$), '*>', ''), '\\s+', ' ', 'g'))`;
 
 /** Markdown quote-block gutters and emphasis are rendering, not content. */
 function stripMarkdown(s: string): string {
@@ -103,6 +142,9 @@ function stripMarkdown(s: string): string {
  * Roles and honorifics that make a trailing phrase a *speaker* rather than a
  * gloss. The corpus attributes to seats far more often than to names.
  */
+/** "this report", "this assessment", "§Bench" — the document pointing at itself. */
+const SELF_SOURCED_HINT = /\b(this (report|assessment|document|review)|herein|above|below)\b|^\s*§/i;
+
 const ROLE_WORDS =
   /\b(board chair|chair|ceo|cfo|coo|cto|cmo|ciso|cio|assessor|advisor|adviser|partner|director|founder|president|vp|svp|head of|manager|lead|peer|reference|recruiter|operating partner|interviewer|panel|respondent|rater|self)\b/i;
 
@@ -131,6 +173,22 @@ function looksLikeSpeaker(phrase: string): boolean {
     return false;
   }
   return ROLE_WORDS.test(p) || NAME_SHAPE.test(p);
+}
+
+/**
+ * Lead-in labels play by looser rules than trailing phrases.
+ *
+ * A trailer has to fight off the citing author's own commentary, so
+ * `looksLikeSpeaker` is strict. A label sitting in front of a quotation is
+ * already asserting a source by position — `**Early board comment:**` names no
+ * person and opens with a word `looksLikeSpeaker` rejects outright, but it is
+ * unambiguously a claim about who spoke.
+ */
+function looksLikeLabel(phrase: string): boolean {
+  const p = phrase.trim();
+  if (!p || p.length > 70) return false;
+  if (/^(see|per|cf|from|source|note that|which|and|but)\b/i.test(p)) return false;
+  return ROLE_WORDS.test(p) || NAME_SHAPE.test(p) || /\b(board|verbatim|comment|notes?)\b/i.test(p);
 }
 
 /**
@@ -164,15 +222,31 @@ export function extractAttributedQuotes(markdown: string): AttributedQuote[] {
   const out: AttributedQuote[] = [];
   const seen = new Set<string>();
 
-  const re = /"([^"]{12,600})"\s*[-—–]\s*([^\n]{2,120}?)(?=\s*(?:\/\/|$|\n)|(?<!\bp)(?<![A-Z])\.\s)/gm;
+  // The attribution runs to the end of its clause. Terminating it correctly is
+  // what keeps `claimed_attribution` a speaker rather than a paragraph.
+  //
+  // `(?<!\b[A-Z])` guards INITIALS ("M. Daugherty") without disabling sentence
+  // termination after an all-caps role. The obvious `(?<![A-Z])` looks
+  // equivalent and is not: it refuses to end a phrase after ANY capital, and in
+  // a corpus that attributes to CFO / CEO / COO / CMO that is precisely the
+  // common case — the attribution then swallows the following sentence whole.
+  // `\b[A-Z]` only matches a capital that stands alone as a word, i.e. a real
+  // initial: the `O` of `CFO` has no word boundary before it, so `CFO.` ends the
+  // clause while `M.` does not.
+  const re = /"([^"]{12,600})"\s*[-—–]\s*([^\n]{2,120}?)(?=\s*(?:\/\/|$|\n)|(?<!\bp)(?<!\b[A-Z])\.\s)/gm;
 
   for (const m of text.matchAll(re)) {
     const quote = m[1].replace(/\s+/g, ' ').trim();
     const phrase = m[2].trim();
-    if (!looksLikeSpeaker(phrase)) continue;
 
+    // Split FIRST, then ask whether the speaker half names a person. Testing the
+    // whole phrase let a locator through: PC3 trails a quote with "board deck
+    // p.11 §People (echoing the CEO's hiring-era note)" — the "CEO" inside the
+    // parenthetical passed looksLikeSpeaker, the parenthetical then left as the
+    // hint, and the audit went on to accuse a *citation* of being a misattributed
+    // quotation. A locator can't speak; only what survives the split can.
     const { attribution, source_hint } = splitAttribution(phrase);
-    if (!attribution) continue;
+    if (!attribution || !looksLikeSpeaker(attribution)) continue;
 
     const key = `${normalizeQuote(quote)}|${normalizeQuote(attribution)}`;
     if (seen.has(key)) continue;
@@ -187,17 +261,45 @@ export function extractAttributedQuotes(markdown: string): AttributedQuote[] {
 // Resolution
 // ---------------------------------------------------------------------------
 
-/** Speakers match loosely: "Board Chair" vs "M. Daugherty, Board Chair". */
+/** Words that carry no identity. Note they are mostly 3+ chars — length is not a filter. */
+const STOPWORDS = new Set([
+  'the', 'and', 'for', 'his', 'her', 'was', 'from', 'with', 'that', 'this', 'our', 'their',
+  'who', 'has', 'had', 'are', 'not', 'but', 'all', 'any', 'per', 'see', 'also', 'said',
+  'says', 'own', 'new', 'via', 'out', 'off', 'p', 'pp', 'page', 'deck', 'report', 'update',
+  'notes', 'note', 'review', 'board', 'comment', 'verbatim',
+]);
+
+const significant = (s: string): Set<string> =>
+  new Set(
+    normalizeQuote(s)
+      .split(/[^a-z0-9]+/)
+      .filter((t) => t.length > 1 && !STOPWORDS.has(t)),
+  );
+
+/**
+ * Do two attribution strings name the same speaker?
+ *
+ * Rule: EVERY significant word of the more specific attribution must appear in
+ * the other. "Board Chair" ⊆ "M. Daugherty, Board Chair" agrees. "interim CFO"
+ * vs "prior CFO" does not — `interim` is unmatched, and those are two different
+ * people, both of whom exist in this corpus.
+ *
+ * The tempting version — "share any token" — is catastrophically wrong HERE
+ * specifically. This corpus attributes to seats far more often than to names, so
+ * role words are its highest-frequency tokens, which makes them the worst
+ * possible match key: `Naomi Chen, CFO` and `Marcus Webb, CFO` share `cfo` and
+ * are not the same human. Any-token overlap also blessed the forged Board Chair
+ * quote this module exists to catch, by matching on the word `board`. A rule
+ * that returns `verified` for two different people is worse than no rule: it
+ * launders the exact claim the reader trusted us to check.
+ */
 function attributionAgrees(claimed: string, atSource: string): boolean {
-  const a = normalizeQuote(claimed);
-  const b = normalizeQuote(atSource);
-  if (!a || !b) return false;
-  if (a === b || b.includes(a) || a.includes(b)) return true;
-  // Otherwise: share a surname or a role word.
-  const tokens = (s: string) => new Set(s.split(/[^a-z]+/).filter((t) => t.length > 2));
-  const [ta, tb] = [tokens(a), tokens(b)];
-  for (const t of ta) if (tb.has(t)) return true;
-  return false;
+  const a = significant(claimed);
+  const b = significant(atSource);
+  if (!a.size || !b.size) return false;
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  for (const t of small) if (!big.has(t)) return false;
+  return true;
 }
 
 /**
@@ -211,14 +313,26 @@ function attributionAround(
   at: number,
   len: number,
 ): { attributed: string | null; quoted: boolean } {
-  const before = normalizedSource.slice(Math.max(0, at - 400), at);
   const after = normalizedSource.slice(at + len, at + len + 200);
 
-  // Inside a quotation? The nearest `"` before us must be an opener: an odd
-  // number of quote marks between it and the span's start.
-  const quoteMarksBefore = (before.match(/"/g) ?? []).length;
-  const quoted = quoteMarksBefore % 2 === 1;
+  // Is the span inside a quotation? Count quote marks from the START OF THE
+  // DOCUMENT: odd means an opener is still unclosed, so we are inside one.
+  //
+  // Counting within a window instead — the obvious version — makes the verdict
+  // depend on where the window happens to begin. Slice 400 characters back from
+  // a quote's second sentence and you may cut the opening `"` off, count zero,
+  // and conclude that a properly attributed quotation is bare prose. That bug
+  // shipped for one test run and accused PC1's honest documents of forgery.
+  // Parity is only meaningful from a fixed origin.
+  let marks = 0;
+  for (let i = 0; i < at; i++) if (normalizedSource[i] === '"') marks++;
+  const quoted = marks % 2 === 1;
   if (!quoted) return { attributed: null, quoted: false };
+
+  // Bounded to the enclosing quotation: the speaker label sits just outside the
+  // opening `"`, so anything before it belongs to a different quote.
+  const openedAt = normalizedSource.lastIndexOf('"', at);
+  const before = normalizedSource.slice(Math.max(0, openedAt - 90), openedAt);
 
   // The speaker trails the closing quote: `" - m. daugherty, board chair (p.1…`
   const trailer = after.match(/^[^"]*"\s*[-—–]\s*([^\n(]{2,80})/);
@@ -231,11 +345,18 @@ function attributionAround(
     if (looksLikeSpeaker(cand)) return { attributed: cand, quoted: true };
   }
 
-  // …or it leads: `*notes (board chair):* "…"`, `**early board comment:** "…"`.
-  const lead = before.match(/([^\n*>]{2,60}?):\s*[«"]?\s*$/);
+  // …or it leads. This corpus attributes with a label at least as often as with
+  // a trailing dash — `*Notes (VP RCM, W. Tran):* "…"`, `**Early board
+  // comment:** "…"`, `**Verbatim (COO Walsh)** "…"` — and missing the label form
+  // is not a missed detection, it is an inverted verdict: a quote the source
+  // attributes perfectly well gets reported as "nobody said this".
+  const lead = before.match(/([^\n>]{2,70}?)\s*:\s*\*{0,2}\s*$/);
   if (lead) {
-    const cand = lead[1].replace(/^.*\(([^)]*)\)\s*$/, '$1').replace(/^[\s*>-]+/, '').trim();
-    if (looksLikeSpeaker(cand)) return { attributed: cand, quoted: true };
+    const cand = lead[1]
+      .replace(/^.*\(([^)]*)\)[^(]*$/, '$1')
+      .replace(/^[\s*>\-—:]+|[\s*:]+$/g, '')
+      .trim();
+    if (looksLikeLabel(cand)) return { attributed: cand, quoted: true };
   }
   return { attributed: null, quoted: true };
 }
@@ -272,57 +393,110 @@ export async function auditQuote(
     context_at_source: null,
   };
 
+  // A document quoting itself is not making a checkable claim about anyone else.
+  if (SELF_SOURCED_HINT.test(q.source_hint ?? '')) return { ...base, verdict: 'self_sourced' };
+
   const needle = normalizeQuote(q.quote);
   if (needle.length < 12) return base;
 
   // Normalise inside the query so a hard-wrapped source still matches. `strpos`
   // over the in-scope chunks is a seq scan of a few hundred rows — cheap enough
   // that an index would be the premature half of this trade.
+  // Search the reassembled DOCUMENT, not the chunk.
+  //
+  // Chunks are sized for embeddings, and they cut wherever that suits — which is
+  // regularly mid-quotation. A sentence whose second half starts a new chunk
+  // matches no chunk at all, so a per-chunk search reported honest, verifiable
+  // quotes as `unsupported`: the retrieval unit silently became the evidence
+  // unit. Stitching the chunks back in ordinal order restores the only unit that
+  // means anything here — the document someone actually wrote.
+  const flat = SQL_NORMALIZED(`string_agg(ch.content, ' ' order by ch.ordinal)`);
   const rows = await query<{
     document_id: string;
-    section_ref: string | null;
     title: string;
     flat: string;
-    at: number;
   }>(
-    `select ch.document_id,
-            ch.section_ref,
-            d.title,
-            lower(regexp_replace(ch.content, '\\s+', ' ', 'g')) as flat,
-            strpos(lower(regexp_replace(ch.content, '\\s+', ' ', 'g')), $2) as at
-       from chunks ch
-       join documents d on d.id = ch.document_id
-      where ch.org_id = any($1)
-        and d.status = 'ready'
-        and ($3::uuid is null or ch.document_id <> $3::uuid)
-        and strpos(lower(regexp_replace(ch.content, '\\s+', ' ', 'g')), $2) > 0
+    `with doc_text as (
+       select ch.document_id, d.title, ${flat} as flat
+         from chunks ch
+         join documents d on d.id = ch.document_id
+        where ch.org_id = any($1)
+          and d.status = 'ready'
+          and d.origin <> 'generated'
+          and ($3::uuid is null or ch.document_id <> $3::uuid)
+        group by ch.document_id, d.title
+     )
+     select document_id, title, flat
+       from doc_text
+      where strpos(flat, $2) > 0
+      order by title
       limit 5`,
     [orgIds, needle, citingDocumentId],
   );
 
   if (rows.length === 0) return base;
 
-  // Prefer a hit that is genuinely attributed over one that is bare prose: if
-  // the sentence is quoted-and-attributed anywhere, the citing document is
-  // entitled to lean on it.
-  const reads = rows.map((r) => ({ r, ...attributionAround(r.flat, r.at - 1, needle.length) }));
-  const best = reads.find((x) => x.quoted && x.attributed) ?? reads.find((x) => x.quoted) ?? reads[0];
+  // Locate the match in JS, NOT with SQL's strpos.
+  //
+  // Postgres counts characters; JavaScript counts UTF-16 code units. The corpus
+  // is full of 🟢/🟡/🔴 status markers — one character to Postgres, two units to
+  // JS — so a strpos offset handed to `slice` lands a few characters short, and
+  // by a margin that varies with how many emoji precede the match. That drift
+  // put the read window inside the WRONG quotation and had the audit call PC1's
+  // correctly-attributed Board Chair quote manufactured. `strpos` is still fine
+  // for filtering rows; it is the offset that cannot cross the language border.
+  const reads = rows
+    .map((r) => ({ r, at: r.flat.indexOf(needle) }))
+    .filter((x) => x.at >= 0)
+    .map((x) => ({ ...x, ...attributionAround(x.r.flat, x.at, needle.length) }));
+  if (reads.length === 0) return base;
+
+  // Judge the citing document against the BEST case available to it.
+  //
+  // A sentence can appear in several documents with different speakers attached
+  // (this corpus has one quoted as the Board Chair in one deck and the Operating
+  // Partner in another). If ANY independent source attributes it to the speaker
+  // claimed, the claim is supported and we must say so — picking whichever
+  // source sorted first and reporting a mismatch off that would be an accusation
+  // decided by ORDER BY. Only when nobody corroborates the claimed speaker is
+  // there a finding to make.
+  const agreeing = reads.find(
+    (x) => x.quoted && x.attributed && attributionAgrees(q.attribution, x.attributed),
+  );
+  const best = agreeing ?? reads.find((x) => x.quoted && x.attributed) ?? reads[0];
 
   const found: QuoteAudit = {
     ...base,
     found_in_document_id: best.r.document_id,
     found_in_title: best.r.title,
-    found_in_section_ref: best.r.section_ref,
+    found_in_section_ref: await sectionRefFor(best.r.document_id, needle),
     attribution_at_source: best.attributed,
-    context_at_source: contextAround(best.r.flat, best.r.at - 1, needle.length),
+    context_at_source: contextAround(best.r.flat, best.at, needle.length),
   };
 
-  if (!best.quoted) return { ...found, verdict: 'manufactured_attribution' };
-  if (!best.attributed) return { ...found, verdict: 'manufactured_attribution' };
-  return {
-    ...found,
-    verdict: attributionAgrees(q.attribution, best.attributed) ? 'verified' : 'attribution_mismatch',
-  };
+  if (agreeing) return { ...found, verdict: 'verified' };
+  if (best.attributed) return { ...found, verdict: 'attribution_mismatch' };
+  return { ...found, verdict: 'manufactured_attribution' };
+}
+
+/**
+ * Which section of the source the sentence starts in — recovered separately,
+ * because the document-level search deliberately dissolved chunk boundaries and
+ * `section_ref` lives on the chunk. Matching on the opening fragment keeps this
+ * working when the quote itself straddles two chunks.
+ */
+async function sectionRefFor(documentId: string, needle: string): Promise<string | null> {
+  const head = needle.slice(0, 48);
+  const row = await query<{ section_ref: string | null }>(
+    `select ch.section_ref
+       from chunks ch
+      where ch.document_id = $1
+        and strpos(${SQL_NORMALIZED('ch.content')}, $2) > 0
+      order by ch.ordinal
+      limit 1`,
+    [documentId, head],
+  );
+  return row[0]?.section_ref ?? null;
 }
 
 /** The sentence plus enough on either side to see who it was about. */
@@ -338,9 +512,11 @@ export function isFinding(v: QuoteVerdict): boolean {
 }
 
 export const VERDICT_LABEL: Record<QuoteVerdict, string> = {
-  verified: 'Verified — the source attributes this sentence to the same speaker',
+  verified: 'Verified — an independent source attributes this sentence to the same speaker',
   manufactured_attribution:
     'Manufactured attribution — the sentence exists at the source as unattributed prose. Nobody is recorded saying it.',
   attribution_mismatch: 'Wrong speaker — the source attributes this sentence to someone else',
-  unsupported: 'Unsupported — this sentence does not appear in any ready document in scope',
+  self_sourced: 'Self-sourced — the document is quoting itself; no external source to check',
+  unsupported:
+    'Unsupported — this sentence appears in no other ready document in scope. Either its source is not ingested, or nobody ever wrote it.',
 };

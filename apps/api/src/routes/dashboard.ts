@@ -1,5 +1,13 @@
 import { Hono } from 'hono';
-import { one, query } from '@brain/core';
+import {
+  auditQuote,
+  extractAttributedQuotes,
+  isFinding,
+  one,
+  query,
+  VERDICT_LABEL,
+  type QuoteAudit,
+} from '@brain/core';
 import { scopeFrom } from '../lib/scope.ts';
 
 export const dashboard = new Hono();
@@ -11,10 +19,12 @@ type Attention = { kind: string; label: string; detail: string; org_id: string }
  *
  * The counts are context. `attention` is the surface — and it deliberately
  * answers a question no green/green status board can: *is the output true?*
- * (context-brain/05-talent-review.md). So it flags three things Dana would act
+ * (context-brain/05-talent-review.md). So it flags three things Hema would act
  * on today, not three things that are easy to count:
  *
  *   - ingest_failed        — a document silently missing from every answer
+ *   - disputed_quote       — testimony in the corpus whose attribution fails a
+ *                            machine check against the source it names
  *   - thin_evidence        — a profile resting on one source, or on nothing
  *                            independent (self-supplied evidence wearing the
  *                            same clothes as back-channeled evidence)
@@ -24,6 +34,57 @@ type Attention = { kind: string; label: string; detail: string; org_id: string }
  * product exists to prevent, so it earns a tile; "documents processed today"
  * does not.
  */
+/**
+ * Sweep the corpus for quotes whose attribution fails.
+ *
+ * Deliberately narrow: assessments only, and only findings we can PROVE
+ * (`unsupported` is excluded — exact matching cannot separate a fabricated
+ * quote from one an assessor condensed, and an accusation we cannot stand up is
+ * exactly the output this product exists to prevent). Reads the corpus live
+ * rather than a stored verdict, because a verdict depends on which documents are
+ * ingested and the queue promises no order — a cached "unsupported" would just
+ * be a race, frozen.
+ */
+async function auditCorpusQuotes(orgIds: string[]) {
+  const rows = await query<{
+    document_id: string;
+    org_id: string;
+    title: string;
+    content: string;
+  }>(
+    `select ch.document_id, ch.org_id, d.title, ch.content
+       from chunks ch
+       join documents d on d.id = ch.document_id
+      where ch.org_id = any($1)
+        and d.status = 'ready'
+        and d.origin <> 'generated'
+        and d.doc_type = 'leadership-assessment'
+      order by d.title, ch.ordinal`,
+    [orgIds],
+  );
+
+  const out: (QuoteAudit & { org_id: string; document_title: string })[] = [];
+  const seen = new Set<string>();
+
+  for (const r of rows) {
+    for (const q of extractAttributedQuotes(r.content)) {
+      const key = `${r.document_id}|${q.quote}|${q.attribution}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      try {
+        const audit = await auditQuote(q, orgIds, r.document_id);
+        if (isFinding(audit.verdict)) {
+          out.push({ ...audit, org_id: r.org_id, document_title: r.title });
+        }
+      } catch {
+        // Never let the audit take the dashboard down. A partner's morning view
+        // loading without one flag beats a 500 with all of them.
+      }
+    }
+  }
+  return out;
+}
+
 dashboard.get('/dashboard', async (c) => {
   const { orgIds } = await scopeFrom(c);
 
@@ -80,6 +141,26 @@ dashboard.get('/dashboard', async (c) => {
       label: `Ingest failed — ${d.title}`,
       detail: d.error_message ?? 'No error recorded.',
       org_id: d.org_id,
+    });
+  }
+
+  // Quoted testimony whose attribution fails against the source it names.
+  //
+  // This runs BEFORE anyone generates a profile, which is the point: a forged
+  // quote found at generate-time has already been read; found here it is a
+  // to-do. Scoped to assessments because they are the documents that quote
+  // OTHER documents as evidence — a board deck quotes people in the room, which
+  // has no external source to check and nothing to falsify.
+  for (const f of await auditCorpusQuotes(orgIds)) {
+    attention.push({
+      kind: 'disputed_quote',
+      label: `Quote does not check out — ${f.document_title}`,
+      detail:
+        `"${f.quote.slice(0, 120)}${f.quote.length > 120 ? '…' : ''}" is presented as ` +
+        `${f.claimed_attribution}. ${VERDICT_LABEL[f.verdict]}${
+          f.found_in_title ? ` (checked against ${f.found_in_title})` : ''
+        }.`,
+      org_id: f.org_id,
     });
   }
 

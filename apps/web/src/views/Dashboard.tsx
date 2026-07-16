@@ -10,7 +10,7 @@ import { StatusPill } from '../components/StatusPill.tsx';
 import { Badge } from '../components/Badge.tsx';
 import { Loading, ErrorState, EmptyState } from '../components/States.tsx';
 
-/** Failure outranks weak evidence outranks everything else. Dana reads top-down. */
+/** Failure outranks weak evidence outranks everything else. Hema reads top-down. */
 const ATTENTION_TONE: Record<string, 'danger' | 'attention'> = {
   failed_ingest: 'danger',
   failed: 'danger',
