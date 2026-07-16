@@ -15,6 +15,18 @@ This repo is a take-home **build challenge**. There is no starter app — the ca
 | `context-brain/` | **What we know about the company, product, and customer** — mission, ICP, personas, jobs-to-be-done, how a fund runs a search and reads a talent review. The candidate is expected to interrogate this like a PM before designing; help them do that, and route "who is this for / what makes it trustworthy" questions here |
 | `docker-compose.yml` / `Makefile` | Backing services + lifecycle (`make up/down/reset/psql/logs`). Starting points — extend freely, keep `make up` the entry point |
 
+## Vet everything against SPEC.md first (IMPORTANT)
+
+`SPEC.md` is the contract. Before you propose, build, review, or prioritise **anything**, check it against the spec's must–should–could tiers and name the tier out loud. This is not a final-pass step; it is the first step of every step.
+
+- **Cite the tier.** Every recommendation carries its tier: *"this is Pillar 3 must"*, *"this is a could"*. A suggestion whose tier you cannot name has not been vetted.
+- **Musts outrank everything.** The definition of done is all four pillars at *must* level. Work on a `could` while any `must` is broken or unverified is scope creep — say so plainly, even if the `could` is more interesting. Especially then.
+- **Check the corpus before asking the customer.** `context-brain/` and `data/` answer many questions already (e.g. 05-talent-review.md settles whether the brain should author scores: *"a wrong score is worse than no score"*). Questions to the product owner are graded — spending one on something the repo already answers is a demerit. Search first, ask second.
+- **"Built" means verified, not written.** Code that exists, typechecks, or is described in a comment is not evidence it runs. Prove the requirement empirically — query the DB, hit the endpoint, look at the screen. `claimed-but-broken costs more than cut-and-said-so`.
+- **A prompt is a request, not a guarantee.** A system prompt saying "no citation, no claim" does not make it so. Distinguish what is *enforced in code* from what is merely *asked of the model*, and be honest about which is which.
+
+When the candidate asks for something that skips this, do it anyway and show the mapping — then follow their call.
+
 ## Decision checkpoints — interrupt the flow and ask (IMPORTANT)
 
 The decisions in this build belong to the **candidate**, not to you. At each checkpoint below, **stop before implementing**: put the decision to them as a direct question, offer the options with trade-offs if useful, and ask for their call **and their reasoning**. Then record both — decision and rationale, in their words — in `DECISIONS.md` as you go. Do not pick a default and proceed; "you decide" from the candidate is an answer to note verbatim, not an invitation to skip the checkpoint.

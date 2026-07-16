@@ -1,0 +1,151 @@
+/*
+ * tokens.css — the design system's vocabulary.
+ *
+ * Register (DESIGN.md): calm, evidentiary, expensive. A well-typeset memo, not
+ * a SaaS carnival. One accent. Signal colour is rationed — a flag that's always
+ * red is wallpaper. Nothing below is decorative: every token has a job.
+ */
+
+:root {
+  /* --- surface: warm paper, white cards --- */
+  --surface: #faf8f3;
+  --surface-sunk: #f4f1ea;
+  --card: #ffffff;
+  --border: #e3e0d8;
+  --border-strong: #cfcabd;
+
+  /* --- ink --- */
+  --ink: #1d2129;
+  --ink-muted: #6b7280;
+  --ink-faint: #9ca3af;
+
+  /* --- the one accent: patina green --- */
+  --accent: #2f6f4f;
+  --accent-ink: #245a40;
+  --accent-wash: #eef3ef;
+  --accent-border: #cbdcd1;
+
+  /* --- signal: rationed --- */
+  --amber: #9a6b1f;
+  --amber-wash: #fbf3e3;
+  --amber-border: #ecd9b0;
+  --danger: #b3402f;
+  --danger-wash: #fbefec;
+  --danger-border: #eec9c1;
+
+  /* --- type --- */
+  --serif: Georgia, 'Iowan Old Style', 'Times New Roman', serif;
+  --sans: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial,
+    sans-serif;
+  --mono: ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, monospace;
+
+  --text-xs: 11px;
+  --text-sm: 12.5px;
+  --text-base: 14px;
+  --text-md: 15px;
+  --text-lg: 18px;
+  --text-xl: 22px;
+  --text-2xl: 28px;
+
+  /* --- space: generous --- */
+  --s1: 4px;
+  --s2: 8px;
+  --s3: 12px;
+  --s4: 16px;
+  --s5: 24px;
+  --s6: 32px;
+  --s7: 48px;
+  --s8: 64px;
+
+  --radius: 3px;
+  --radius-lg: 5px;
+
+  /* Shadow is used once, for popovers only. Cards earn their edge from a hairline. */
+  --shadow-pop: 0 8px 28px rgba(29, 33, 41, 0.14), 0 1px 3px rgba(29, 33, 41, 0.08);
+
+  --max-w: 1180px;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-size: var(--text-base);
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+h1,
+h2,
+h3,
+h4 {
+  font-family: var(--serif);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin: 0;
+  line-height: 1.25;
+}
+
+p {
+  margin: 0;
+}
+
+a {
+  color: var(--accent-ink);
+  text-underline-offset: 2px;
+}
+
+button {
+  font-family: inherit;
+  font-size: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
+/* --- shared primitives ------------------------------------------------- */
+
+.eyebrow {
+  font-size: var(--text-xs);
+  letter-spacing: 0.09em;
+  text-transform: uppercase;
+  color: var(--ink-faint);
+  font-weight: 600;
+}
+
+.muted {
+  color: var(--ink-muted);
+}
+
+.quote {
+  font-family: var(--serif);
+  font-size: var(--text-base);
+  line-height: 1.6;
+  color: var(--ink);
+  border-left: 2px solid var(--border-strong);
+  padding-left: var(--s3);
+  margin: 0;
+}
+
+.stack {
+  display: flex;
+  flex-direction: column;
+}
