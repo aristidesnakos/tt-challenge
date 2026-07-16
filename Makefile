@@ -3,7 +3,7 @@
 COMPOSE ?= docker compose
 SVC ?=
 
-.PHONY: help up down reset ps logs psql
+.PHONY: help up down reset ps logs psql eval
 
 help: ## List available commands
 	@grep -E '^[a-z-]+:.*##' $(MAKEFILE_LIST) | awk -F':.*## ' '{printf "  \033[1m%-8s\033[0m %s\n", $$1, $$2}'
@@ -32,3 +32,6 @@ logs: ## Tail logs — all services, or one with SVC=name
 
 psql: ## SQL shell into the running database
 	$(COMPOSE) exec db psql -U brain -d secondbrain
+
+eval: ## Run the golden set against a running API
+	npm run eval

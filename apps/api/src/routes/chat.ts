@@ -99,13 +99,29 @@ chat.post('/chat', async (c) => {
   try {
     const res = await anthropic().messages.create({
       model: anthropicModel(),
-      max_tokens: 2000,
+      // Same reasoning as the profile route: deciding which passages actually
+      // support a claim — and refusing when none do — is the work. Set adaptive
+      // thinking explicitly rather than relying on a per-model default.
+      thinking: { type: 'adaptive' },
+      // Thinking bills against max_tokens, and 2000 was the worst ratio in the
+      // build: thinking could consume the budget and truncate the answer
+      // mid-sentence, stripping its citation markers on the way out. The
+      // marker-strip below would then read zero citations and render it as a
+      // refusal — turning a cut-off answer into "I don't know". 8000 is
+      // generous for a chat turn and well under the non-streaming timeout.
+      max_tokens: 8000,
       system: SYSTEM,
       messages: [
         ...history.map((h) => ({ role: h.role, content: h.content })),
         { role: 'user' as const, content: userTurn },
       ],
     });
+    if (res.stop_reason === 'max_tokens') {
+      throw new HTTPException(503, {
+        message:
+          'The answer was cut off by the output limit. That is a limit of this system, not a gap in the knowledge base — retry.',
+      });
+    }
     raw = res.content
       .filter((b): b is { type: 'text'; text: string; citations: null } => b.type === 'text')
       .map((b) => b.text)

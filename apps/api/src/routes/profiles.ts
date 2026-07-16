@@ -276,12 +276,37 @@ profiles.post('/profiles/generate', async (c) => {
   try {
     const res = await anthropic().messages.create({
       model: anthropicModel(),
-      max_tokens: 8000,
+      // Assembling a profile is reasoning work, not recall: the model has to
+      // check each source_quote against its passage, read reliability off the
+      // stated attribution, and keep contradictions unmerged. Adaptive thinking
+      // is what buys that discipline, so it is set explicitly rather than left
+      // to a model default — Sonnet 5 runs adaptive when `thinking` is omitted,
+      // but Opus 4.8 and 4.7 do not, and this field is model-configurable.
+      thinking: { type: 'adaptive' },
+      // Thinking bills against max_tokens. At 8000, thinking plus one verbatim
+      // source_quote per claim plus the contradictions could exhaust the budget,
+      // truncating tool_use.input -> claims parses empty -> the 409 below fired
+      // and told a partner "the evidence cannot support a profile". That is the
+      // product blaming the corpus for a token budget: the exact wrong-and-
+      // confident failure 05-talent-review.md exists to prevent, inverted.
+      // 16000 is the ceiling that stays under the SDK's non-streaming timeout.
+      max_tokens: 16000,
       system: SYSTEM,
       tools: [TOOL],
       tool_choice: { type: 'tool', name: TOOL.name },
       messages: [{ role: 'user', content: userTurn }],
     });
+
+    // Headroom is not a guarantee. If we truncate anyway, say so honestly —
+    // never let a token ceiling masquerade as a finding about the evidence.
+    if (res.stop_reason === 'max_tokens') {
+      throw new HTTPException(503, {
+        message:
+          `Generation for ${personName} was cut off by the output limit before the profile was complete — ` +
+          `this is a limit of this system, not a statement about the evidence in scope. Nothing was saved. Retry.`,
+      });
+    }
+
     const call = res.content.find((b) => b.type === 'tool_use');
     if (!call || call.type !== 'tool_use') {
       return refuse(c, `The model declined to assemble a profile for ${personName} from the available evidence.`);

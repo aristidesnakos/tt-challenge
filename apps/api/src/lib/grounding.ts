@@ -18,6 +18,7 @@ export type Citation = {
   chunk_id: string;
   document_id: string;
   title: string;
+  source: string | null;
   section_ref: string | null;
   quote: string;
   org_id: string;
@@ -107,6 +108,7 @@ export function resolveCitations(text: string, passages: Passage[]): Citation[] 
         chunk_id: p.chunk_id,
         document_id: p.document_id,
         title: p.title,
+        source: p.doc_type,
         section_ref: p.section_ref,
         quote: quoteOf(p),
         org_id: p.org_id,
