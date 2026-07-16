@@ -158,9 +158,9 @@ Non-negotiable:
 2. source_quote must be copied verbatim from the cited passage. Do not paraphrase it, tidy it, or stitch two passages together.
 3. NEVER invent, compute, average or estimate a confidence number. The documents state their own signal (e.g. "Signal: Medium (0.71)") — copy that string or leave confidence empty. A fabricated number is the worst thing you can produce.
 4. Scores are copied, not calculated. If a passage does not state a target or a gap, leave the field empty.
-5. Contradictions go in `contradictions`, side by side, attributed — never merged into a single reconciled claim. Where the CEO and the assessor disagree, that disagreement IS the finding.
+5. Contradictions go in \`contradictions\`, side by side, attributed — never merged into a single reconciled claim. Where the CEO and the assessor disagree, that disagreement IS the finding.
 6. Reliability is a fact about the source, not a judgement about the content. Independent/back-channeled evidence must never be labelled the same as candidate-supplied or self-reported evidence. If the passage does not say, use "unknown".
-7. State what is missing in `gaps`. "This rests on one un-corroborated reference" is more valuable than a clean-looking profile.
+7. State what is missing in \`gaps\`. "This rests on one un-corroborated reference" is more valuable than a clean-looking profile.
 8. Everything must be about the named person. If a passage is about a different executive, do not use it.
 
 Call the exec_profile tool exactly once. Do not write prose outside the tool call.`;

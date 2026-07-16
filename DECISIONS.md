@@ -6,12 +6,38 @@
 
 ## How to run what I built
 
-Exact steps from a clean clone. _(TODO — fill in once the app scaffold exists; target: `make up` + a documented `make seed` / dev command.)_
+Exact steps from a clean clone. Six commands, in this order — none of them are optional.
 
+```bash
+git clone <repo> && cd tt-challenges
+cp .env.example .env          # then paste your ANTHROPIC_API_KEY into it
+npm install                   # npm workspaces: root + packages/core + apps/*
+make up                       # Postgres+pgvector :5432, MinIO :9000/:9001, ElasticMQ :9324
+npm run setup                 # applies migrations/*.sql, creates the MinIO bucket + queue, seeds orgs
+npm run seed                  # walks data/, uploads to MinIO, enqueues — the worker does the rest
+npm run dev                   # api :8787 + worker + web :5173, together
+open http://localhost:5173
 ```
-make up
-# then …
+
+**Notes for whoever runs this:**
+
+- **`npm run setup` must precede `npm run seed`.** Setup applies the migrations; seeding inserts into `documents` and fails with `relation "documents" does not exist` without it. Setup is idempotent (transactional, with a `schema_migrations` ledger) — re-running is safe.
+- **Ingestion is asynchronous by design**, so `npm run seed` returns *before* the corpus is searchable. Watch it land on the Documents view, or:
+  `docker exec second-brain-db-1 psql -U brain -d secondbrain -c "select status, count(*) from documents group by 1;"`
+  Expect **30 `ready`** (29 markdown + one converted `.docx`). Two `failed` rows are deliberate — see below.
+- **The two `failed` documents are intentional**, injected to prove the pipeline contains failure rather than dying of it. A bad document fails *itself*, visibly, with a readable reason; the worker survives and the next document ingests clean.
+- **Postgres credentials are `brain` / `brain`, database `secondbrain`** (not `postgres` — `make psql` gets it right).
+- **The Anthropic key is only needed for chat and generate.** Ingestion, embedding, and retrieval run entirely locally (MiniLM, 384-dim), so the pipeline works keyless; the API degrades to a 503 with a reason rather than crashing.
+
+**To see the thing actually work**, generate the profile the corpus has the most to say about — PC1's CTO, the fund's single largest people-linked EV exposure (~$26M):
+
+```bash
+curl -X POST http://localhost:8787/api/profiles/generate \
+  -H 'content-type: application/json' \
+  -d '{"scope":"portco:PC1","person_name":"Anika Sørensen","person_role":"CTO"}'
 ```
+
+Takes ~50s (no streaming — a documented cut). Then open it from the Profiles view. It renders per-claim evidence, the CEO-vs-assessor contradiction on her retention risk side by side and attributed, and the gaps it can't close.
 
 ## The use case I chose
 
@@ -47,6 +73,11 @@ The brain generates a **single executive profile** — one portco leader (e.g. t
 - **The call:** Every claim/score cites a real source passage; confidence is the corpus's own signal, passed through and cited, never fabricated; "I don't know" when the corpus is silent.
 - **Said at the time:** "I'd say that we need to pass through something that is honest and traceable. Just pass through and cite."
 - **What I gave up:** A computed/model-derived confidence score (rejected as less honest and harder to trace).
+- **Amendment — the hole we found in pass-through (verified, mid-build):** Pass-through assumes the assessor's citations are sound. **They are not.** Two verified instances:
+  - **Quote drift on the corpus's largest EV exposure (~$26M).** `PC1/inbox/markdown/interview-notes-exec-panel.md:66` reads *"You will get two years **if you're lucky** and if you pay her like she's irreplaceable — **because she is**."* The assessment reproduces it (`leadership-assessment-2026.md:80`) as *"You'll get two years if you pay her like she's irreplaceable."* — presented as verbatim evidence. "If you're lucky" **is** the warning; without it, two years reads as a plan rather than the optimistic case.
+  - **A self-report laundered into third-party evidence.** `PC2/inbox/markdown/q2-2026-board-deck.md:91` attributes "Net collections are at 92 against a 98 plan…" to **VP RCM W. Tran** — about his own function. `PC2/.../leadership-assessment-2026.md:95` attributes the same line to the **interim CFO** and files it as evidence in **Tran's own section**. That is precisely the "source-reliability blindness" failure `context-brain/05-talent-review.md:36` says the product exists to prevent — live in the data.
+  - **Why this matters more than a data bug:** a claim citing the assessment **traces to a real passage**, so it passes no-citation-no-claim, the dangling-marker strip, and every golden-eval case — while being wrong about who spoke and what they said. **No citation, no claim is necessary and not sufficient.** The corpus can lie to us with a straight face, and pass-through repeats the lie with a clean citation attached.
+- **The consequence for the build:** pass-through still stands for *scores and confidence* (we do not compute those). It does **not** stand for *quotes and speakers* — those get verified against the cited source before they reach the page. Verbatim-mismatch and speaker-mismatch become flags on the trust surface, not silent corrections.
 - **In your own words (typed by you, not your agent):**
 
 ### Decision: Retrieval architecture — one pipeline, two layers (not a bake-off)
@@ -66,6 +97,15 @@ The brain generates a **single executive profile** — one portco leader (e.g. t
 - **Said at the time:** "having a scorecard that is presented in HTML a la powerpoint would result in a transparency and immediacy that is of high value to everyone in the value chain"
 - **Tier check:** Pillar 3 **must** (generate a document, saved back) + **should** (evidence per claim, metadata, flags, next steps). Not scope creep: `apps/web/src/views/Profile.tsx` is imported by `App.tsx:8` and does not exist — the profile must be rendered *somehow*, so its shape is work already owed, not work added.
 - **What I gave up:** Chat-bubble rendering of the generated document. Deliberately **not** taken: slide chrome, charts, transitions — `05-talent-review.md` warns that *"a weak answer adds polish… without touching the reason the number can't be trusted."* The PowerPoint quality being borrowed here is **immediacy and one-screen legibility**, not deck aesthetics.
+- **In your own words (typed by you, not your agent):**
+
+### Decision: Conflicting sources — answer from the closest source, surface the conflict as a data-management action
+- **The call:** When two documents disagree, the brain answers from the source **closest to the event** (the portco's own record beats the fund's rollup, regardless of date) and presents that as authoritative — **and** surfaces the contradiction to the user as something to *fix*, not merely to note. A contradiction is a work item against the underlying data, not just a caveat on the answer.
+- **Said at the time:** "I agree with the heuristic that picking the person closest to the truth would make more sense in presenting this as authoritative, but surface the contradiction to the users of the tool would be most appropriate to decide how to manage the underlying data source, right? Ultimately, we should surface solutions for contradicting data to best manage the data"
+- **Why recency is a trap here (verified):** `data/fund/raw/portfolio-construction-and-ev.md:7,50` — dated **2026-06-12**, the newest fund document — carries PC2's people-linked EV (~$31M) on "CFO seat vacant". `data/portcos/PC2/inbox/markdown/leadership-assessment-2026.md:35`, dated three weeks **earlier**, says "**Status: SEAT FILLED 2026-05-19**". The newer document is wrong. "Most recent wins" would confidently return a stale fact on the fund's own EV model.
+- **Refines the trust-surface decision:** not every disagreement is the same shape. A **stale fact** ("is the seat filled?") has a knowable answer and should be resolved — showing two answers reads as broken, not honest. A **judgment disagreement** (CEO says Anika's retention risk is low, the assessor says medium-high — `PC1/inbox/markdown/leadership-assessment-2026.md:46`) must stay side by side, attributed, unmerged. The earlier "never merge" rule applies to the second kind only.
+- **Tier check:** Pillar 2 **must** (grounded, never invents) + Pillar 3 **should** (flags/alerts). The "fix the source" surface reuses the Dashboard's existing "what needs you" attention model rather than adding a new screen.
+- **What I gave up:** A single precedence rule applied uniformly to all disagreement — rejected because it either resolves judgment calls the fund needs to see, or refuses to answer questions that have a real answer.
 - **In your own words (typed by you, not your agent):**
 
 ## What I cut

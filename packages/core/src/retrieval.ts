@@ -57,8 +57,17 @@ export async function searchChunks(
   if (orgIds.length === 0 || !queryText.trim()) return [];
   const vector = toVector(await embed(queryText));
   return query<Passage>(
+    // origin <> 'generated' is the lineage guard. Generated profiles are saved
+    // back into the KB (Pillar 3) and re-ingested, so without this they land in
+    // the same ANN pool as the assessor's primary documents — and the brain
+    // quotes its own synthesis back as if a human expert had written it. The
+    // memo body literally contains the string "Reliability: Independent —
+    // fund-sourced or back-channeled", which a model told to copy quotes
+    // verbatim will lift. That is source-reliability blindness
+    // (context-brain/05-talent-review.md:36) one level up, and it compounds:
+    // profile N+1 cites profile N. Grounding reads primary sources only.
     `${SELECT}
-     where c.org_id = any($2) and d.status = 'ready'
+     where c.org_id = any($2) and d.status = 'ready' and d.origin <> 'generated'
      order by c.embedding <=> $1
      limit $3`,
     [vector, orgIds, k],
@@ -103,7 +112,7 @@ export async function searchChunksForPerson(
 
   const lexical = await query<Passage>(
     `${SELECT}
-     where c.org_id = any($2) and d.status = 'ready'
+     where c.org_id = any($2) and d.status = 'ready' and d.origin <> 'generated'
        and (c.section_ref ilike $4 or c.content ilike $4)
      order by c.embedding <=> $1
      limit $3`,
@@ -139,7 +148,12 @@ export async function orgsNamingPerson(orgIds: string[], name: string): Promise<
      from chunks c
      join documents d on d.id = c.document_id
      join orgs o on o.id = c.org_id
-     where c.org_id = any($1) and d.status = 'ready' and o.kind = 'portco'
+     -- origin <> 'generated': the identity guard asks "which portcos does the
+     -- primary record name this person in?". A profile we generated about her
+     -- also names her, so counting it would let the brain corroborate its own
+     -- entity resolution — the guard must answer from source documents only.
+     where c.org_id = any($1) and d.status = 'ready' and d.origin <> 'generated'
+       and o.kind = 'portco'
        and (c.section_ref ilike $2 or c.content ilike $2)`,
     [orgIds, `%${name.trim()}%`],
   );
